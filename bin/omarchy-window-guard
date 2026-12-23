@@ -1,0 +1,348 @@
+#!/bin/bash
+#
+# Omarchy Window Guard
+# Prompts with a compact, Omarchy-themed Quickshell overlay before closing
+# protected windows on Super+W / Super+Q. Configured via:
+#   ~/.config/omarchy-window-guard/config.toml
+
+set -uo pipefail
+
+config_file="${OMARCHY_WINDOW_GUARD_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/omarchy-window-guard/config.toml}"
+
+# Defaults (used if config.toml is missing or omits a key).
+protect_all="false"
+cat_terminals="true"
+cat_browsers="false"
+cat_editors="false"
+cat_communication="false"
+cat_media="false"
+skip_idle_terminals="false"
+
+include_classes=()
+include_titles=()
+exclude_classes=()
+exclude_titles=()
+
+# Built-in category class patterns (matched case-insensitively).
+re_terminals='^(foot|alacritty|kitty|com\.mitchellh\.ghostty|org\.wezfurlong\.wezterm|org\.kde\.konsole|org\.omarchy\.(terminal|agent)|tui\..*)$'
+re_browsers='^(google-chrome|chromium|brave-browser|firefox|firefox-esr|zen|zen-browser|vivaldi-stable|microsoft-edge|librewolf|org\.qutebrowser\.qutebrowser)$'
+re_editors='^(code|code-oss|cursor|windsurf|dev\.zed\.zed|antigravity|neovide|sublime_text|jetbrains-.*|org\.omarchy\.plain|plain)$'
+re_communication='^(slack|discord|vesktop|org\.telegram\.desktop|signal|element|thunderbird|chrome-.*(slack|discord|whatsapp|teams|messenger).*)$'
+re_media='^(com\.obsproject\.studio|blender|gimp.*|org\.inkscape\.inkscape|org\.kde\.kdenlive|omacut|org\.omarchy\.omacut|resolve|audacity|ardour.*)$'
+
+load_config() {
+  [[ -r $config_file ]] || return 0
+
+  while IFS=$'\t' read -r kind key val; do
+    case "$kind" in
+      BOOL)
+        case "$key" in
+          protect_all) protect_all="$val" ;;
+          categories.terminals) cat_terminals="$val" ;;
+          categories.browsers) cat_browsers="$val" ;;
+          categories.editors) cat_editors="$val" ;;
+          categories.communication) cat_communication="$val" ;;
+          categories.media) cat_media="$val" ;;
+          behavior.skip_idle_terminals) skip_idle_terminals="$val" ;;
+        esac
+        ;;
+      ITEM)
+        case "$key" in
+          custom.include_classes) include_classes+=("$val") ;;
+          custom.include_titles) include_titles+=("$val") ;;
+          custom.exclude_classes) exclude_classes+=("$val") ;;
+          custom.exclude_titles) exclude_titles+=("$val") ;;
+        esac
+        ;;
+    esac
+  done < <(awk '
+    function strip_comment(line,    i, c, in_dq, in_sq, esc, out) {
+      in_dq = 0; in_sq = 0; esc = 0; out = ""
+      for (i = 1; i <= length(line); i++) {
+        c = substr(line, i, 1)
+        if (esc) { out = out c; esc = 0; continue }
+        if (in_dq && c == "\\") { out = out c; esc = 1; continue }
+        if (!in_sq && c == "\"") { in_dq = !in_dq; out = out c; continue }
+        if (!in_dq && c == "\047") { in_sq = !in_sq; out = out c; continue }
+        if (!in_dq && !in_sq && c == "#") break
+        out = out c
+      }
+      return out
+    }
+    function has_unquoted_rbracket(s,    i, c, in_dq, in_sq, esc) {
+      in_dq = 0; in_sq = 0; esc = 0
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (esc) { esc = 0; continue }
+        if (in_dq && c == "\\") { esc = 1; continue }
+        if (!in_sq && c == "\"") { in_dq = !in_dq; continue }
+        if (!in_dq && c == "\047") { in_sq = !in_sq; continue }
+        if (!in_dq && !in_sq && c == "]") return 1
+      }
+      return 0
+    }
+    function emit_items(key, buf,    i, c, in_q, qchar, esc, item) {
+      in_q = 0; qchar = ""; esc = 0; item = ""
+      for (i = 1; i <= length(buf); i++) {
+        c = substr(buf, i, 1)
+        if (in_q) {
+          if (esc) { item = item c; esc = 0; continue }
+          if (qchar == "\"" && c == "\\") { esc = 1; continue }
+          if (c == qchar) {
+            if (length(item) > 0) printf "ITEM\t%s\t%s\n", key, item
+            item = ""; in_q = 0; qchar = ""
+          } else {
+            item = item c
+          }
+        } else if (c == "\"" || c == "\047") {
+          in_q = 1; qchar = c; item = ""
+        }
+      }
+    }
+    function trim(s) {
+      sub(/^[[:space:]]+/, "", s)
+      sub(/[[:space:]]+$/, "", s)
+      return s
+    }
+    {
+      line = trim(strip_comment($0))
+      if (line == "") next
+
+      if (in_array) {
+        arr_buf = arr_buf " " line
+        if (has_unquoted_rbracket(line)) {
+          emit_items(arr_key, arr_buf)
+          in_array = 0; arr_key = ""; arr_buf = ""
+        }
+        next
+      }
+
+      if (line ~ /^\[[A-Za-z0-9_.-]+\]$/) {
+        section = substr(line, 2, length(line) - 2)
+        next
+      }
+
+      eq = index(line, "=")
+      if (eq == 0) next
+
+      k = trim(substr(line, 1, eq - 1))
+      v = trim(substr(line, eq + 1))
+      full_k = (section != "" ? section "." k : k)
+
+      if (substr(v, 1, 1) == "[") {
+        if (has_unquoted_rbracket(v)) {
+          emit_items(full_k, v)
+        } else {
+          in_array = 1
+          arr_key = full_k
+          arr_buf = v
+        }
+      } else {
+        lv = tolower(v)
+        if (lv == "true" || lv == "false") {
+          printf "BOOL\t%s\t%s\n", full_k, lv
+        }
+      }
+    }
+  ' "$config_file")
+}
+
+matches_any() {
+  local value="$1"
+  shift
+  local pat
+  shopt -s nocasematch
+  for pat in "$@"; do
+    [[ -n $pat ]] || continue
+    if [[ $value =~ $pat ]]; then
+      shopt -u nocasematch
+      return 0
+    fi
+  done
+  shopt -u nocasematch
+  return 1
+}
+
+is_terminal_class() {
+  local cls="$1"
+  shopt -s nocasematch
+  if [[ $cls =~ $re_terminals ]]; then
+    shopt -u nocasematch
+    return 0
+  fi
+  shopt -u nocasematch
+  return 1
+}
+
+# Sets global guard_reason and returns 0 if the window should prompt, 1 to close immediately.
+should_guard() {
+  local cls="$1" ttl="$2"
+  guard_reason=""
+
+  if (( ${#exclude_classes[@]} > 0 )) && matches_any "$cls" "${exclude_classes[@]}"; then
+    guard_reason="excluded by class"
+    return 1
+  fi
+  if (( ${#exclude_titles[@]} > 0 )) && matches_any "$ttl" "${exclude_titles[@]}"; then
+    guard_reason="excluded by title"
+    return 1
+  fi
+
+  if [[ $protect_all == "true" ]]; then
+    guard_reason="protect_all"
+    return 0
+  fi
+
+  shopt -s nocasematch
+  if [[ $cat_terminals == "true" && $cls =~ $re_terminals ]]; then
+    shopt -u nocasematch; guard_reason="category: terminals"; return 0
+  fi
+  if [[ $cat_browsers == "true" && $cls =~ $re_browsers ]]; then
+    shopt -u nocasematch; guard_reason="category: browsers"; return 0
+  fi
+  if [[ $cat_editors == "true" && $cls =~ $re_editors ]]; then
+    shopt -u nocasematch; guard_reason="category: editors"; return 0
+  fi
+  if [[ $cat_communication == "true" && $cls =~ $re_communication ]]; then
+    shopt -u nocasematch; guard_reason="category: communication"; return 0
+  fi
+  if [[ $cat_media == "true" && $cls =~ $re_media ]]; then
+    shopt -u nocasematch; guard_reason="category: media"; return 0
+  fi
+  shopt -u nocasematch
+
+  if (( ${#include_classes[@]} > 0 )) && matches_any "$cls" "${include_classes[@]}"; then
+    guard_reason="custom include_classes"
+    return 0
+  fi
+  if (( ${#include_titles[@]} > 0 )) && matches_any "$ttl" "${include_titles[@]}"; then
+    guard_reason="custom include_titles"
+    return 0
+  fi
+
+  guard_reason="not protected"
+  return 1
+}
+
+load_config
+
+if [[ ${1:-} == "--help" || ${1:-} == "-h" ]]; then
+  cat <<EOF
+Usage: omarchy-window-guard [--test <class> [title]]
+
+Config file: $config_file
+  --test <class> [title]   Check whether a window class/title would prompt or close immediately.
+EOF
+  exit 0
+fi
+
+if [[ ${1:-} == "--test" ]]; then
+  test_class="${2:-}"
+  test_title="${3:-}"
+  if should_guard "$test_class" "$test_title"; then
+    echo "protect ($guard_reason)"
+  else
+    echo "close ($guard_reason)"
+  fi
+  exit 0
+fi
+
+win_json=$(hyprctl activewindow -j 2>/dev/null || true)
+[[ -n $win_json && $win_json != "{}" ]] || exit 0
+
+addr=$(jq -r '.address // empty' <<<"$win_json")
+class=$(jq -r '.class // empty' <<<"$win_json")
+pid=$(jq -r '.pid // empty' <<<"$win_json")
+title=$(jq -r '.title // empty' <<<"$win_json")
+
+[[ $addr =~ ^0x[0-9a-fA-F]+$ ]] || exit 0
+
+close_window() {
+  hyprctl dispatch "hl.dsp.window.close({ window = \"address:$addr\" })" >/dev/null 2>&1
+}
+
+if ! should_guard "$class" "$title"; then
+  close_window
+  exit 0
+fi
+
+# Prevent stacking duplicate dialogs if Super+W is pressed repeatedly.
+lock_file="${XDG_RUNTIME_DIR:-/tmp}/omarchy-window-guard.lock"
+exec 9>"$lock_file"
+flock -n 9 || exit 0
+
+dlg_heading="Close window?"
+dlg_detail="${class:-Application}"
+dlg_title="$title"
+
+if is_terminal_class "$class"; then
+  # Inspect child processes running inside the terminal's shell(s).
+  running=""
+  if [[ $pid =~ ^[0-9]+$ ]]; then
+    cmds=()
+    while read -r shell_pid; do
+      [[ -n $shell_pid ]] || continue
+      while read -r child_pid; do
+        [[ -n $child_pid ]] || continue
+        comm=$(ps -p "$child_pid" -o comm= 2>/dev/null | xargs || true)
+        [[ -n $comm ]] && cmds+=("$comm")
+      done < <(pgrep -P "$shell_pid" 2>/dev/null || true)
+    done < <(pgrep -P "$pid" 2>/dev/null || true)
+
+    if (( ${#cmds[@]} > 0 )); then
+      running=$(printf '%s\n' "${cmds[@]}" | sort -u | paste -sd ', ' -)
+    fi
+  fi
+
+  if [[ -z $running && $skip_idle_terminals == "true" ]]; then
+    close_window
+    exit 0
+  fi
+
+  dlg_heading="Close terminal?"
+  if [[ -n $running ]]; then
+    dlg_detail="Running: $running"
+  else
+    dlg_detail="Idle shell"
+  fi
+elif [[ $dlg_title == "$dlg_detail" ]]; then
+  dlg_title=""
+fi
+
+# Read active Omarchy theme colors from colors.toml so the popup follows every theme.
+theme_toml="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/current/theme/colors.toml"
+toml_color() {
+  local key="$1" fallback="$2" val=""
+  if [[ -r $theme_toml ]]; then
+    val=$(awk -F'"' -v k="$key" '$0 ~ "^[[:space:]]*" k "[[:space:]]*=" { print $2; exit }' "$theme_toml")
+  fi
+  printf '%s' "${val:-$fallback}"
+}
+
+dlg_bg=$(toml_color background "#000000")
+dlg_surface=$(toml_color lighter_background "#1a1a1a")
+dlg_fg=$(toml_color foreground "#CFB4DF")
+dlg_bright=$(toml_color bright_foreground "#dbc7e7")
+dlg_muted=$(toml_color muted "#686163")
+dlg_accent=$(toml_color accent "#7c73b2")
+dlg_sel_bg=$(toml_color selection_background "$dlg_accent")
+dlg_sel_fg=$(toml_color selection_foreground "$dlg_bg")
+
+out=$(
+  DLG_BG="$dlg_bg" \
+  DLG_SURFACE="$dlg_surface" \
+  DLG_FG="$dlg_fg" \
+  DLG_BRIGHT="$dlg_bright" \
+  DLG_MUTED="$dlg_muted" \
+  DLG_ACCENT="$dlg_accent" \
+  DLG_SEL_BG="$dlg_sel_bg" \
+  DLG_SEL_FG="$dlg_sel_fg" \
+  DLG_HEADING="$dlg_heading" \
+  DLG_DETAIL="$dlg_detail" \
+  DLG_TITLE="$dlg_title" \
+  quickshell -n -p "${XDG_DATA_HOME:-$HOME/.local/share}/omarchy-window-guard/shell.qml" 2>&1 || true
+)
+
+if grep -q 'WINDOW_GUARD_CHOICE=Close' <<<"$out"; then
+  close_window
+fi

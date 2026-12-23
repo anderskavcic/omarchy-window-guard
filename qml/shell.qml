@@ -15,21 +15,22 @@ ShellRoot {
   readonly property color selBg: Quickshell.env("DLG_SEL_BG") || "#b997e3"
   readonly property color selFg: Quickshell.env("DLG_SEL_FG") || "#000000"
 
-  readonly property string detailText: Quickshell.env("DLG_DETAIL") || "Idle shell"
+  readonly property string headingText: Quickshell.env("DLG_HEADING") || "Close window?"
+  readonly property string detailText: Quickshell.env("DLG_DETAIL") || ""
   readonly property string windowTitle: Quickshell.env("DLG_TITLE") || ""
 
   // 0 = Cancel (safe default), 1 = Close
   property int selectedIdx: 0
 
   function choose(action) {
-    console.log("SAFE_CLOSE_CHOICE=" + action)
+    console.log("WINDOW_GUARD_CHOICE=" + action)
     Qt.quit()
   }
 
   PanelWindow {
     anchors { top: true; bottom: true; left: true; right: true }
     color: "transparent"
-    WlrLayershell.namespace: "safe-close-dialog"
+    WlrLayershell.namespace: "omarchy-window-guard"
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
     exclusionMode: ExclusionMode.Ignore
@@ -98,7 +99,7 @@ ShellRoot {
         spacing: 8
 
         Text {
-          text: "Close terminal?"
+          text: root.headingText
           color: root.brightFg
           font.family: "monospace"
           font.pixelSize: 14
@@ -111,6 +112,7 @@ ShellRoot {
           Layout.fillWidth: true
 
           Text {
+            visible: root.detailText.length > 0
             text: root.detailText
             color: root.fgColor
             font.family: "monospace"

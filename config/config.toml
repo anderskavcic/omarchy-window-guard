@@ -1,0 +1,26 @@
+# Omarchy Window Guard configuration
+# Edit true/false or lists below. Changes take effect immediately (no reload needed).
+# Tip: run `hyprctl clients -j | jq -r '.[].class' | sort -u` to see your open window classes.
+
+# Set to true to protect EVERY window (except anything listed in exclude_classes / exclude_titles).
+protect_all = false
+
+[categories]
+terminals = true        # foot, Alacritty, kitty, Ghostty, WezTerm, Konsole, Omarchy TUIs/agents
+browsers = false        # Chrome, Chromium, Firefox, Brave, Zen, Vivaldi, Edge, LibreWolf
+editors = false         # VS Code, Cursor, Windsurf, Zed, Antigravity, Neovide, Sublime, JetBrains, Plain
+communication = false   # Slack, Discord, Vesktop, Telegram, Signal, Element, Thunderbird
+media = false           # OBS, Blender, GIMP, Inkscape, Kdenlive, Omacut, DaVinci Resolve
+
+[behavior]
+# If true, idle terminal windows with no running foreground command close immediately.
+skip_idle_terminals = false
+
+[custom]
+# Extra Hyprland window classes or title patterns (case-insensitive regex) to always protect:
+include_classes = []
+include_titles = []
+
+# Hyprland window classes or title patterns (case-insensitive regex) to NEVER prompt on:
+exclude_classes = []
+exclude_titles = []
